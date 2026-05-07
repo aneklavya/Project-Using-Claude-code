@@ -1,100 +1,144 @@
-# claude-code-in-one-shot
+# URL Shortener
 
-Projects built end-to-end with [Claude Code](https://claude.ai/code) in a single session — scaffolded, dockerized, deployed, tested, and documented from one prompt-driven flow. Each project lives under `projects/<name>/` and is independently runnable.
+A reliable URL shortener built with FastAPI, React, Postgres, and Temporal. Submit a long URL, get back a short slug; visit `/s/<slug>` for a 302 to the original. Click counts and periodic safety re-checks run as Temporal workflows so flaky external services and DB pressure don't tax the redirect hot path.
 
-This repo is the companion artifact to a Claude Code walkthrough video. The "Concepts covered" section at the bottom maps each chapter to where it shows up in the codebase, so you can use the repo as a study aid alongside the video.
+## Phase status
 
-## Projects
+- **Phase 1** — MVP: shorten + redirect + click count, three guardrails (URL/SSRF validation, Safe Browsing, rate limit), Temporal workflows for async click counting and daily Safe Browsing re-checks. **Complete — live-verified end-to-end.** Verified scenarios (see [`tasks.md`](./tasks.md) "Validation" section): golden path, all three guardrails (422/400/429), 410 on disabled links, bare `/<slug>` nginx rewrite, schedule registration, **Temporal-outage during shorten still 201** (shorten doesn't depend on Temporal), **worker-outage durability** (signals buffer at Temporal frontend, drain on resume — 5/5 clicks landed). Backend test suite: **57 passing, 82% coverage** (gate 80).
+- **Phase 2** — Custom slugs (already supported in schema; not yet exposed on the form), per-link expiry, per-link analytics, auth + per-user dashboard, exact-once click counting via per-flush UUID + dedupe table. _(Deferred)_
+- **Phase 3** — Reserved domain, CI/CD, Lighthouse budget, admin view. _(Deferred)_
 
-### [`projects/portfolio/`](./projects/portfolio/) — Astro portfolio site
+See [`tasks.md`](./tasks.md) for the granular tracker and [`decisions/`](./decisions/) for ADRs.
 
-A GitHub-driven personal portfolio. Static-built with Astro, served by nginx in a container, exposed publicly via an ngrok sidecar. Phase 1 verified end-to-end in the browser.
+## Quickstart
 
-- **Stack**: Astro 5 + nginx + ngrok
-- **Quickstart**: `cd projects/portfolio && cp .env.example .env && docker compose up --build`
-- **Details**: [README](./projects/portfolio/README.md), [tasks](./projects/portfolio/tasks.md), [ADRs 0001–0005](./projects/portfolio/decisions/)
+Prereqs: Docker Desktop. Optional: a [Google Safe Browsing API key](https://developers.google.com/safe-browsing/v4/get-started) (without it, safety checks no-op with a warning), an [ngrok auth token](https://dashboard.ngrok.com/get-started/your-authtoken) (only required when going public).
 
-### [`projects/url-shortener/`](./projects/url-shortener/) — Reliable URL shortener with Temporal
+```bash
+cp .env.example .env
+# edit .env: at minimum POSTGRES_PASSWORD and PUBLIC_BASE_URL
 
-FastAPI + React + Postgres + self-hosted Temporal. Click counts and daily Safe Browsing re-checks run as Temporal workflows so flaky external services and DB pressure don't tax the redirect hot path. Three guardrails on shorten: URL format + SSRF block, Google Safe Browsing v4, and per-IP rate limiting.
-
-- **Stack**: Python 3.12 FastAPI + SQLAlchemy[asyncio] + asyncpg + Alembic + slowapi + temporalio; React 18 + Vite + TypeScript; Postgres 16; Temporal 1.25 (auto-setup).
-- **Quickstart**: `cd projects/url-shortener && cp .env.example .env && docker compose up --build`, then visit <http://localhost:8081>. Temporal UI at <http://localhost:8234>.
-- **Tests**: 57 passing, 82% coverage. From `projects/url-shortener/backend/` with `.venv` active: `pytest -q --cov=app --cov-fail-under=80`.
-- **Details**: [README](./projects/url-shortener/README.md), [tasks](./projects/url-shortener/tasks.md), [ADRs 0001–0007](./projects/url-shortener/decisions/)
-
-Additional one-shot projects (pastebin, CLI todo, Temporal demo, Claude API chatbot, etc.) are tracked in [issue #1](https://github.com/LondheShubham153/claude-code-in-one-shot/issues/1).
-
-## Conventions
-
-Each project follows the same shape so navigating between them is predictable:
-
-```
-projects/<name>/
-├── docker-compose.yml          # full stack with healthchecks
-├── Dockerfile (or backend/, frontend/Dockerfile)
-├── .env.example                # documented; .env is gitignored
-├── README.md                   # what it is, how to run it
-├── tasks.md                    # phased checkbox tracker (source of truth)
-└── decisions/                  # ADR-style architecture decisions (0001–)
+docker compose up --build
 ```
 
-The root [`CLAUDE.md`](./CLAUDE.md) routes Claude Code into each project and documents authoring conventions, port allocations, and the multi-stage Dockerfile pattern.
+Then:
 
-## `.claude/` setup
+- **App**: <http://localhost:8081>
+- **Temporal UI**: <http://localhost:8234> — see workflows, activities, schedules
+- **API**: <http://localhost:8081/api/links>
 
-Repo-root [`.claude/settings.local.json`](.claude/) holds shared permissions and hooks for both projects:
+To go public over ngrok: `docker compose --profile public up --build`, then read the URL from the ngrok inspector at <http://localhost:4040>. Update `PUBLIC_BASE_URL` in `.env` to the ngrok URL and restart `backend` so new short URLs use the public host.
 
-- a `code-reviewer` subagent that runs on file changes
-- `PostToolUse` / `FileChanged` hooks wired into the same settings file
-- auto-allowed tool patterns (e.g. `mkdir`) so scaffolding doesn't pause for confirmation
+To stop: `docker compose down`. To wipe the database: `docker compose down -v`.
 
-This pattern is reusable — copy `.claude/settings.local.json` into a new repo and adjust the agent prompts. No project-level overrides; the repo-root config applies to every project here.
+## Local dev (without Docker)
 
-## Working in this repo
+Backend:
 
-- `CLAUDE.md` is the entry point for AI assistants — repo-level guidance, project status, common commands, and conventions both projects follow.
-- `.claude/settings.local.json` at the repo root holds shared permissions and hooks. Projects don't have their own.
-- Each project is built and verified independently — no inter-project dependencies.
+```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate
+pip install -e '.[dev]'
+# Postgres + Temporal must be reachable; easiest is `docker compose up -d postgres temporal`.
+alembic upgrade head
+uvicorn app.main:app --reload --port 8000
+# Run the worker in a second terminal:
+python -m app.temporal.worker
+```
 
-## Status
+Frontend:
 
-| Project          | Phase 1                                  | Phase 2                                       | Phase 3                                  |
-| ---------------- | ---------------------------------------- | --------------------------------------------- | ---------------------------------------- |
-| portfolio        | ✅ complete (in-browser verified)         | deferred — Go backend + Postgres + analytics | optional — domain, CI, admin, Lighthouse |
-| url-shortener    | ✅ complete (live-verified end-to-end)    | deferred — auth, expiry, custom slugs, dashboard | optional — domain, CI, Lighthouse        |
+```bash
+cd frontend
+npm install
+npm run dev   # Vite at http://localhost:5173, proxies /api and /s to :8000
+```
 
-## Contributing
+## Running tests
 
-Fork, swap in your own GitHub username (used by the portfolio's GitHub-driven content), and follow the project's README. See [issue #1](https://github.com/LondheShubham153/claude-code-in-one-shot/issues/1) for the documentation backlog and proposed projects.
+From `projects/url-shortener/backend/` with the venv active:
 
-## Concepts covered
+```bash
+pytest                                       # 57 tests, ~5s
+pytest -q --cov=app --cov-fail-under=80     # with coverage gate (current: 82%)
+pytest tests/test_workflow_click_counter.py  # just the workflow tests
+```
 
-The companion video walks through 24 Claude Code concepts. The list below preserves the chapter order; the right column points at the concrete artifact in this repo (where one exists) so you can read code alongside the video.
+Tests use `testcontainers-python` for an ephemeral Postgres per session and `temporalio.testing.WorkflowEnvironment` for workflow tests, so **Docker must be running**. The conftest invokes Alembic via `sys.executable -m alembic` so tests work whether you run `pytest` directly or via `python -m pytest`. `app/temporal/worker.py` is excluded from coverage as a runtime-only entrypoint (see `[tool.coverage.run]` in `pyproject.toml`).
 
-| #  | Concept                              | Where it shows up in this repo                                                                                                                                |
-| -- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1  | Introduction to Claude Code          | Both projects — built end-to-end in single Claude Code sessions.                                                                                              |
-| 2  | How to install Claude Code           | Prerequisite for running anything in this repo.                                                                                                               |
-| 3  | The core loop (how it works)         | Visible in commit history: plan → tool call → result → next step. `git log --oneline` on the `add-url-shortener` branch is one full session captured.         |
-| 4  | Permission modes explained           | `.claude/settings.local.json` configures auto-allowed tools (e.g. `mkdir`).                                                                                   |
-| 5  | What is CLAUDE.md                    | [`CLAUDE.md`](./CLAUDE.md) at the repo root — entry point for AI assistants, multi-project guidance, conventions.                                             |
-| 6  | Auto memory                          | The url-shortener planning session wrote a `feedback_durability_preference.md` memory capturing the user's reliability preference, indexed in `MEMORY.md`.    |
-| 7  | Inside the `.claude/` folder         | `.claude/settings.local.json` at the repo root — shared permissions and hooks for both projects (see "`.claude/` setup" above).                               |
-| 8  | Configuring `settings.json`          | Same file. No project-level overrides; the repo-root config applies to both projects (documented in [`CLAUDE.md`](./CLAUDE.md)).                              |
-| 9  | Slash commands                       | The url-shortener planning session used `/plan`, `/find-skills`, `/temporal-developer`. Each maps to a skill or built-in command.                             |
-| 10 | What are skills                      | [`projects/url-shortener/skills-lock.json`](./projects/url-shortener/skills-lock.json) pins five skills (docker, fastapi, database-migration, frontend-react-best-practices, temporal-developer). The portfolio uses `github-issues`. |
-| 11 | What are subagents                   | The url-shortener was built using `Explore` (research), `Plan` (design), and `general-purpose` (test/verify/push). The verify+test+push handoff at end of session ran three sub-agents in parallel-then-sequential. |
-| 12 | What are hooks                       | A `code-reviewer` hook is configured in `.claude/settings.local.json` (see "`.claude/` setup" above).                                                         |
-| 13 | What is MCP                          | The session had GitHub MCP tools available (`mcp__github__*`) and IDE diagnostics (`mcp__ide__getDiagnostics`).                                               |
-| 14 | Plugins and marketplaces             | `npx skills find <query>` was used to discover skills from skills.sh; pinning is via `skills-lock.json` (see #10).                                            |
-| 15 | IDE integrations and surfaces        | VS Code-style file selection signals (system reminders when the user opens a file) drove a couple of mid-session course corrections.                          |
-| 16 | Headless mode and Agent SDK          | Sub-agents (#11) run via the Agent SDK shape under the hood — the parallel test+verify+push handoff is a small live demo.                                     |
-| 17 | What are routines                    | `/schedule` skill is available; mentioned in the closing offer pattern after shipping work that has a natural follow-up.                                      |
-| 18 | What are checkpoints                 | The url-shortener plan was written to `~/.claude/plans/<...>.md` and approved via `ExitPlanMode` — that file is the durable session checkpoint.               |
-| 19 | Output styles                        | Concise update style throughout — short status lines, end-of-turn one-or-two-sentence summaries.                                                              |
-| 20 | Hidden gems and power moves          | `signal_with_start` for the per-slug Temporal workflow is a Temporal "power move" — see [`backend/app/temporal/client.py`](./projects/url-shortener/backend/app/temporal/client.py) and [ADR 0007](./projects/url-shortener/decisions/0007-async-click-counting.md). The parallel-then-gated sub-agent handoff is a Claude Code "power move." |
-| 21 | Pro patterns                         | Plan mode → AskUserQuestion → ExitPlanMode → execute, used to scope the url-shortener before writing a line of code. ADRs capture every non-trivial decision. Two-layer outage story (worker-down vs Temporal-down) documented in [ADR 0006](./projects/url-shortener/decisions/0006-temporal-for-durability.md). |
-| 22 | Troubleshooting                      | Live verification surfaced real issues that got fixed in-session: nginx PCRE2 regex, host port conflicts on `:8080`/`:8233`, schedule update API misuse, missing type annotation breaking Temporal data conversion. All fixed and documented in commit messages on the `add-url-shortener` branch. |
-| 23 | Cheat sheet recap                    | This table is the cheat sheet — concept → file/path → ADR.                                                                                                    |
-| 24 | Outro and Projects                   | The two projects in [`projects/`](./projects/) are the deliverables: a static portfolio and a reliable URL shortener with Temporal-backed click counting and daily safety re-checks.                            |
+## API
+
+```
+POST /api/links                {"url": "https://..."}            → 201 LinkOut
+GET  /api/links/{slug}                                           → 200 LinkOut | 404
+GET  /s/{slug}                                                   → 302 to original | 404 | 410
+GET  /healthz                                                    → 200 (process up)
+GET  /readyz                                                     → 200 (DB + Temporal both reachable)
+```
+
+`LinkOut` shape:
+
+```json
+{
+  "slug": "a1B2c3D",
+  "url": "https://example.com/some/long/path",
+  "short_url": "http://localhost:8081/s/a1B2c3D",
+  "click_count": 0,
+  "disabled": false,
+  "created_at": "2026-05-01T12:00:00Z"
+}
+```
+
+## How it stays reliable
+
+- **`ClickCounterWorkflow`** — `GET /s/{slug}` signals a per-slug Temporal workflow and returns 302 immediately. The workflow batches and flushes click counts to Postgres every 60s or every 100 signals. Redirect latency is independent of DB latency. Two-layer outage story: if the **worker** is down, signals buffer durably at the Temporal server and drain on resume — no clicks lost, no DB writes during the outage. If **Temporal itself** is unreachable, the redirect handler catches the signaling error and falls back to a synchronous `UPDATE` so click counting still increments.
+- **`SafeBrowsingRecheckWorkflow`** — a Temporal cron (4am UTC daily) re-checks every stored URL against Google Safe Browsing. URLs that turn malicious post-creation get `disabled=true` and `/s/{slug}` returns 410 Gone for them.
+- **Three guardrails on shorten:**
+  1. URL format + scheme allowlist + SSRF block (rejects private/reserved/loopback IPs after DNS resolution, both v4 and v6).
+  2. Synchronous Safe Browsing check at create time (env-gated, fail-open on Google flake).
+  3. slowapi rate limit (default 10 shortens/IP/min; redirects unlimited).
+
+See [`decisions/0003-guardrails-three-layers.md`](./decisions/0003-guardrails-three-layers.md) and [`decisions/0006-temporal-for-durability.md`](./decisions/0006-temporal-for-durability.md).
+
+## Repo layout
+
+```
+.
+├── docker-compose.yml          postgres + temporal + temporal-ui + backend + worker + frontend + ngrok
+├── scripts/init-temporal-dbs.sql   Bootstraps Temporal's two databases on first volume init
+├── backend/
+│   ├── pyproject.toml          deps + ruff/mypy/pytest config
+│   ├── Dockerfile              multi-stage; runs alembic upgrade head on boot
+│   ├── alembic/                migrations 0001 (create) + 0002 (disabled column)
+│   ├── app/
+│   │   ├── main.py             FastAPI factory + slowapi + lifespan (Temporal client + schedule upsert)
+│   │   ├── config.py           pydantic-settings BaseSettings
+│   │   ├── db.py               async engine + session
+│   │   ├── models.py           SQLAlchemy 2.0 Link
+│   │   ├── schemas.py          ShortenRequest / LinkOut
+│   │   ├── rate_limit.py       slowapi Limiter w/ XFF-aware key
+│   │   ├── routers/            links, redirect, health
+│   │   ├── services/           slug, url_validator, safe_browsing
+│   │   └── temporal/           client, workflows, activities, worker, schedules
+│   └── tests/                  testcontainers Postgres + WorkflowEnvironment
+├── frontend/
+│   ├── Dockerfile              node20 build → nginx serve
+│   ├── nginx/default.conf      SPA fallback + reverse-proxy /api & /s + bare-slug rewrite
+│   └── src/                    App, ShortenForm, ResultCard, api.ts, types.ts
+├── tasks.md                    Phase-grouped tracker
+├── decisions/                  ADR-style decision log (0001–0007)
+└── skills-lock.json            Pinned ecosystem skills used to author this project
+```
+
+## Notes & gotchas
+
+- **Temporal cold start** — `temporalio/auto-setup` provisions two databases (`temporal`, `temporal_visibility`) and runs schema setup the first time you `docker compose up`. Cold start adds ~30s. Subsequent boots are fast.
+- **`PUBLIC_BASE_URL` is encoded in API responses, not slugs** — slugs are the source of truth. If your ngrok URL rotates, regenerate API responses (the frontend does this automatically) but old slugs keep redirecting.
+- **Safe Browsing with no API key** — both the synchronous shorten check and the daily recheck workflow no-op with a warning logged once at startup. The app still works; it just doesn't filter malicious URLs.
+- **Backend not exposed directly** — `docker-compose.yml` only `expose:`s the backend (no `ports:`). nginx is the only entrypoint. This is what makes `X-Forwarded-For`-based rate limiting trustworthy.
+- **`.env` must be gitignored before the first commit.** It is — see [`.gitignore`](./.gitignore).
+- **Worker scaling** — single worker is enough for MVP. Increase replicas in `docker-compose.yml` to scale; Temporal handles task distribution. ClickCounterWorkflow is per-slug, so it shards naturally.
+
+## Phase 2 plan (high level)
+
+When ready, ADRs `0008+` will land. Likely additions: per-user dashboards (auth via passkey or OIDC), per-link expiry (`expires_at` column + a per-link timer workflow), structured analytics events (a separate Temporal workflow that fans click signals out into an analytics table), and a Lighthouse budget enforced in CI. None of Phase 1's files are rewritten — Phase 2 is additive.
